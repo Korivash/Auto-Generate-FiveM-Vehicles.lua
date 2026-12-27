@@ -1,103 +1,121 @@
-import os
+import argparse
+import html
+import pathlib
 import re
+import sys
 
-# Define your FiveM vehicle resource folder
-FIVEM_VEHICLES_PATH = r""  # Add your car folder path here
-
-# Output file for Lua
-OUTPUT_FILE = os.path.join(FIVEM_VEHICLES_PATH, "vehicles.lua")
-
-# Regular expressions to extract data from .meta files
-MODEL_PATTERN = re.compile(r'<modelName>(.*?)</modelName>')
-BRAND_PATTERN = re.compile(r'<gameName>(.*?)</gameName>')  # Some files use <gameName> for brand
-CATEGORY_PATTERN = re.compile(r'<vehicleClass>(.*?)</vehicleClass>')
-
-# Default category mapping based on known vehicle classes
 CATEGORY_MAP = {
-    "compacts": "compacts",
-    "coupes": "coupes",
-    "muscle": "muscle",
-    "offroad": "offroad",
-    "suvs": "suv",
-    "sports": "sports",
-    "sedans": "sedans",
-    "vans": "vans",
-    "motorcycles": "motorcycles",
-    "super": "super",
+    "VC_COMPACT": "compacts",
+    "VC_SEDAN": "sedans",
+    "VC_SUV": "suvs",
+    "VC_COUPE": "coupes",
+    "VC_MUSCLE": "muscle",
+    "VC_SPORT_CLASSIC": "sportsclassics",
+    "VC_SPORT": "sports",
+    "VC_SUPER": "super",
+    "VC_MOTORCYCLE": "motorcycles",
+    "VC_OFF_ROAD": "offroad",
+    "VC_INDUSTRIAL": "industrial",
+    "VC_UTILITY": "utility",
+    "VC_VAN": "vans",
+    "VC_CYCLE": "cycles",
+    "VC_BOAT": "boats",
+    "VC_HELICOPTER": "helicopters",
+    "VC_PLANE": "planes",
+    "VC_SERVICE": "service",
+    "VC_EMERGENCY": "emergency",
+    "VC_MILITARY": "military",
+    "VC_COMMERCIAL": "commercial",
+    "VC_OPEN_WHEEL": "openwheel",
 }
 
-# Function to extract vehicle data from a meta file
-def extract_vehicle_data(file_path):
+TYPE_BY_CATEGORY = {
+    "motorcycles": "bike",
+    "cycles": "bike",
+    "boats": "boat",
+    "helicopters": "heli",
+    "planes": "plane",
+}
+
+DEFAULT_CATEGORY = "super"
+
+
+def tag(block, name):
+    match = re.search(rf"<{name}>\s*(.*?)\s*</{name}>", block, re.IGNORECASE | re.DOTALL)
+    return html.unescape(match.group(1)) if match else ""
+
+
+def read_meta(text, price, shop):
+    # Many shared cars ship broken XML, so this looks for tags instead of using an XML parser.
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
     vehicles = []
-    try:
-        with open(file_path, "r", encoding="utf-8") as file:
-            content = file.read()
-
-            models = MODEL_PATTERN.findall(content)
-            brands = BRAND_PATTERN.findall(content)
-            categories = CATEGORY_PATTERN.findall(content)
-
-            for i, model in enumerate(models):
-                brand = brands[i] if i < len(brands) else "Unknown"
-                raw_category = categories[i] if i < len(categories) else "super"  # Default to super
-                category = CATEGORY_MAP.get(raw_category.lower(), "super")  # Map to known category
-
-                vehicles.append({
-                    'name': model.capitalize(),
-                    'brand': brand.capitalize(),
-                    'model': model,
-                    'price': 20000,  # Default price (customizable)
-                    'category': category,
-                    'categoryLabel': category.capitalize(),
-                    'hash': f'`{model}`',  # Hash must have backticks
-                    'shop': 'pdm',  # Default shop (can be changed)
-                })
-    except Exception as e:
-        print(f"Error reading {file_path}: {e}")
-
+    for block in re.split(r"(?=<modelName>)", text, flags=re.IGNORECASE)[1:]:
+        model = tag(block, "modelName").lower()
+        if not model:
+            continue
+        category = CATEGORY_MAP.get(tag(block, "vehicleClass").upper(), DEFAULT_CATEGORY)
+        make = tag(block, "vehicleMakeName")
+        vehicles.append({
+            "model": model,
+            "name": model.capitalize(),
+            "brand": make.capitalize() if make else "Unknown",
+            "price": price,
+            "category": category,
+            "type": TYPE_BY_CATEGORY.get(category, "automobile"),
+            "shop": shop,
+        })
     return vehicles
 
-# Scan all vehicle folders and .meta files
-def scan_vehicle_files():
-    all_vehicles = []
 
-    for root, _, files in os.walk(FIVEM_VEHICLES_PATH):
-        for file in files:
-            if file.endswith("vehicles.meta"):  # Only look for vehicles.meta files
-                file_path = os.path.join(root, file)
-                found_vehicles = extract_vehicle_data(file_path)
-                all_vehicles.extend(found_vehicles)
+def scan(folder, price, shop):
+    found = {}
+    for path in sorted(folder.rglob("*vehicles.meta")):
+        try:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError as error:
+            print(f"Skipped {path}: {error}")
+            continue
+        for vehicle in read_meta(text, price, shop):
+            if vehicle["model"] in found:
+                print(f"Skipped a second '{vehicle['model']}' in {path}")
+                continue
+            found[vehicle["model"]] = vehicle
+    return list(found.values())
 
-    return all_vehicles
 
-# Generate vehicles.lua with structured vehicle data
-def generate_lua_file(vehicles):
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as lua_file:
-        lua_file.write("-- Auto-generated vehicles.lua\n")
-        lua_file.write("Config.Vehicles = {\n")
+def lua_value(value):
+    if isinstance(value, int):
+        return str(value)
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ") + "'"
 
-        for vehicle in vehicles:
-            lua_file.write(f"    ['{vehicle['model']}'] = {{\n")
-            lua_file.write(f"        ['name'] = '{vehicle['name']}',\n")
-            lua_file.write(f"        ['brand'] = '{vehicle['brand']}',\n")
-            lua_file.write(f"        ['model'] = '{vehicle['model']}',\n")
-            lua_file.write(f"        ['price'] = {vehicle['price']},\n")
-            lua_file.write(f"        ['category'] = '{vehicle['category']}',\n")
-            lua_file.write(f"        ['categoryLabel'] = '{vehicle['categoryLabel']}',\n")
-            lua_file.write(f"        ['hash'] = {vehicle['hash']},\n")  # Backticks included
-            lua_file.write(f"        ['shop'] = '{vehicle['shop']}',\n")
-            lua_file.write(f"    }},\n")
 
-        lua_file.write("}\n")
+def to_lua(vehicles):
+    lines = ["local Vehicles = {"]
+    for vehicle in sorted(vehicles, key=lambda v: (v["category"], v["model"])):
+        lines.append("    { " + ", ".join(f"{key} = {lua_value(value)}" for key, value in vehicle.items()) + " },")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
-    print(f"vehicles.lua has been generated at {OUTPUT_FILE}")
 
-# Run the script
+def main():
+    parser = argparse.ArgumentParser(description="Make a QBCore vehicle list from the vehicles.meta files of a FiveM server.")
+    parser.add_argument("folder", type=pathlib.Path, help="your vehicles folder, for example C:/FXServer/resources/[vehicles]")
+    parser.add_argument("-o", "--output", type=pathlib.Path, default=pathlib.Path("vehicles.lua"))
+    parser.add_argument("--price", type=int, default=20000, help="price for every vehicle (default: 20000)")
+    parser.add_argument("--shop", default="pdm", help="shop for every vehicle (default: pdm)")
+    args = parser.parse_args()
+
+    if not args.folder.is_dir():
+        print(f"Folder not found: {args.folder}")
+        return 1
+    vehicles = scan(args.folder, args.price, args.shop)
+    if not vehicles:
+        print(f"No vehicles.meta files with vehicles found in {args.folder}")
+        return 1
+    args.output.write_text(to_lua(vehicles), encoding="utf-8")
+    print(f"{len(vehicles)} vehicles written to {args.output.resolve()}")
+    return 0
+
+
 if __name__ == "__main__":
-    vehicles = scan_vehicle_files()
-    if vehicles:
-        generate_lua_file(vehicles)
-    else:
-        print("No vehicles found.")
-
-
+    sys.exit(main())
