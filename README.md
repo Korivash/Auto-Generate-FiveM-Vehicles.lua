@@ -30,6 +30,12 @@ cd Auto-Generate-FiveM-Vehicles.lua
 python main.py "C:\FXServer\resources\[vehicles]"
 ```
 
+On Linux it is the same with `python3` and a Linux path:
+
+```bash
+python3 main.py "/home/fivem/server-data/resources/[vehicles]"
+```
+
 Keep the quotes around the path. The result is a new `vehicles.lua` in the folder you are in. Your server files are only read, never changed.
 
 Then:
